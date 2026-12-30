@@ -26,7 +26,7 @@ const MODEL_MAPPING = {
   'memestic': 'mistralai/mistral-large-4-1t-a52b',
   'dsv4': 'deepseek-ai/deepseek-v4.1-flash',
   'glms5': 'z-ai/glm-5.3-flash',
-  'qwen': 'qwen/Qwen3.8-2.4T-A95B',
+  'qwen': 'qwen/Qwen4-35B-A3B',
   'kim': 'moonshotai/kimi-k3.1-pro',
   'gemini-pro': 'qwen/qwen3-next-80b-a3b-thinking' 
 };
