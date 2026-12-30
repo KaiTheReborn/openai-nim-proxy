@@ -58,8 +58,26 @@ app.get('/v1/models', (req, res) => {
 
 // Chat completions endpoint (main proxy)
 app.post('/v1/chat/completions', async (req, res) => {
+  let keepAlive;
   try {
     const { model, messages, temperature, max_tokens, stream } = req.body;
+
+    // Send keep-alive bytes every 15s to prevent idle 504 timeouts
+    keepAlive = setInterval(() => {
+      if (res.writableEnded || res.destroyed) return;
+      if (!res.headersSent) {
+        res.setHeader('X-Accel-Buffering', 'no');
+        if (stream) {
+          res.setHeader('Content-Type', 'text/event-stream');
+          res.setHeader('Cache-Control', 'no-cache');
+          res.setHeader('Connection', 'keep-alive');
+        } else {
+          res.setHeader('Content-Type', 'application/json');
+        }
+      }
+      res.write(stream ? ': keep-alive\n\n' : ' ');
+    }, 15000);
+    res.on('close', () => clearInterval(keepAlive));
     
     // Smart model selection with fallback
     let nimModel = MODEL_MAPPING[model];
@@ -71,7 +89,8 @@ app.post('/v1/chat/completions', async (req, res) => {
           max_tokens: 1
         }, {
           headers: { 'Authorization': `Bearer ${NIM_API_KEY}`, 'Content-Type': 'application/json' },
-          validateStatus: (status) => status < 500
+          validateStatus: (status) => status < 500,
+          timeout: 0
         }).then(res => {
           if (res.status >= 200 && res.status < 300) {
             nimModel = model;
@@ -107,14 +126,17 @@ app.post('/v1/chat/completions', async (req, res) => {
         'Authorization': `Bearer ${NIM_API_KEY}`,
         'Content-Type': 'application/json'
       },
-      responseType: stream ? 'stream' : 'json'
+      responseType: stream ? 'stream' : 'json',
+      timeout: 0
     });
     
     if (stream) {
       // Handle streaming response with reasoning
-      res.setHeader('Content-Type', 'text/event-stream');
-      res.setHeader('Cache-Control', 'no-cache');
-      res.setHeader('Connection', 'keep-alive');
+      if (!res.headersSent) {
+        res.setHeader('Content-Type', 'text/event-stream');
+        res.setHeader('Cache-Control', 'no-cache');
+        res.setHeader('Connection', 'keep-alive');
+      }
       
       let buffer = '';
       let reasoningStarted = false;
@@ -175,8 +197,9 @@ app.post('/v1/chat/completions', async (req, res) => {
         });
       });
       
-      response.data.on('end', () => res.end());
+      response.data.on('end', () => { clearInterval(keepAlive); res.end(); });
       response.data.on('error', (err) => {
+        clearInterval(keepAlive);
         console.error('Stream error:', err);
         res.end();
       });
@@ -210,19 +233,30 @@ app.post('/v1/chat/completions', async (req, res) => {
         }
       };
       
-      res.json(openaiResponse);
+      clearInterval(keepAlive);
+      if (res.headersSent) {
+        res.end(JSON.stringify(openaiResponse));
+      } else {
+        res.json(openaiResponse);
+      }
     }
     
   } catch (error) {
+    clearInterval(keepAlive);
     console.error('Proxy error:', error.message);
-    
-    res.status(error.response?.status || 500).json({
+
+    const errBody = {
       error: {
         message: error.message || 'Internal server error',
         type: 'invalid_request_error',
         code: error.response?.status || 500
       }
-    });
+    };
+    if (res.headersSent) {
+      res.end(req.body?.stream ? `data: ${JSON.stringify(errBody)}\n\n` : JSON.stringify(errBody));
+      return;
+    }
+    res.status(error.response?.status || 500).json(errBody);
   }
 });
 
@@ -237,9 +271,11 @@ app.all('*', (req, res) => {
   });
 });
 
-app.listen(PORT, () => {
+const server = app.listen(PORT, () => {
   console.log(`OpenAI to NVIDIA NIM Proxy running on port ${PORT}`);
   console.log(`Health check: http://localhost:${PORT}/health`);
   console.log(`Reasoning display: ${SHOW_REASONING ? 'ENABLED' : 'DISABLED'}`);
   console.log(`Thinking mode: ${ENABLE_THINKING_MODE ? 'ENABLED' : 'DISABLED'}`);
 });
+server.timeout = 0;
+server.requestTimeout = 0;
